@@ -671,6 +671,13 @@ static long ao_write(aoRecord *prec)
     } else if (strcasecmp(p->var, "RETRY_DELAY") == 0) {
         slave->unimagCfg.retryDelay = prec->val;
         errlogPrintf("UNIMAG[%d]: retry_delay = %.1f s\n", p->addr, prec->val);
+    } else if (strcasecmp(p->var, "REINIT") == 0) {
+        // INIT record: run the initialization of this supply again (any value)
+        if (unimag_isBusy(slave) && slave->unimag.state != UNIMAG_INIT) {
+            errlogPrintf("INIT: rejected (busy)\n");
+            return -1;
+        }
+        ocem_requestReinit(slave);
     } else if (strcasecmp(p->var, "UNIMAG_CURRENT_SP") == 0) {
         // Allow ao record for current setpoint (alternative to stringout)
         if (unimag_isBusy(slave)) {

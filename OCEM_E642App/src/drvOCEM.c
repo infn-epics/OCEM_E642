@@ -1727,6 +1727,60 @@ static int ocem_isSlaveInitComplete(OCEM_Slave *slave)
             slave->hasCOR && slave->hasTEN);
 }
 
+// Ask the poll thread to run the initialization of this supply again (INIT
+// record). Only a flag is set here: the poll thread owns the init state.
+void ocem_requestReinit(OCEM_Slave *slave)
+{
+    OCEM_INFO("[%s] INIT requested: initialization will run again\n", ocem_slaveTag(slave->addr));
+    slave->reinitRequested = 1;
+}
+
+// Bring one supply back to the state it has at IOC start, so the init phase
+// runs again for it: thresholds to max, FIFO drain, RMT, wait for VER, PRG,
+// STA, COR and TEN, IMAX/VMAX, thresholds. Also revives a FAILED supply.
+static void ocem_resetInit(OCEM_Slave *slave)
+{
+    slave->initState = PS_INIT_NOT_STARTED;
+    slave->initRetryCount = 0;
+    slave->hasVER = 0;
+    slave->hasPRG = 0;
+    slave->hasSTA = 0;
+    slave->hasCOR = 0;
+    slave->hasTEN = 0;
+    slave->thresholdsSent = 0;
+    slave->unimag.prgInitialized = 0;
+    slave->unimag.busy = 1;              // setpoint / state commands rejected meanwhile
+    slave->unimag.state = UNIMAG_INIT;
+    strcpy(slave->unimag.statusMsg, "Re-initializing (INIT)");
+    scanIoRequest(slave->ioscanUnimag);
+}
+
+// Init step timed out: retry the whole init, or mark the supply FAILED and
+// move on, so one supply that does not answer cannot block the line forever.
+static void ocem_initTimeout(OCEM_Driver *drv, OCEM_Slave *slave, double elapsed, const char *step)
+{
+    int addr = slave->addr;
+    slave->initRetryCount++;
+    if (slave->initRetryCount < drv->initMaxRetries) {
+        OCEM_ERR("[%s] Init timeout in %s (%.1fs) - retrying (%d/%d)\n",
+                 ocem_slaveTag(addr), step, elapsed, slave->initRetryCount, drv->initMaxRetries);
+        OCEM_INFO("[%s]   Missing: VER=%d PRG=%d STA=%d COR=%d TEN=%d\n",
+                 ocem_slaveTag(addr), slave->hasVER, slave->hasPRG, slave->hasSTA,
+                 slave->hasCOR, slave->hasTEN);
+        slave->initState = PS_INIT_NOT_STARTED;  // Retry
+    } else {
+        OCEM_ERR("[%s] === Initialization FAILED after %d retries (%s) ===\n",
+                 ocem_slaveTag(addr), drv->initMaxRetries, step);
+        slave->initState = PS_INIT_FAILED;
+        unimag_setConnectionFault(slave);
+        slave->unimag.busy = 0;
+        slave->unimag.state = UNIMAG_NOT_REACHED;
+        strcpy(slave->unimag.statusMsg, "Init failed");
+        scanIoRequest(slave->ioscanUnimag);
+        drv->currentInitSlaveIdx++;  // Move to next slave
+    }
+}
+
 // Get initialization state name for logging
 static const char* ocem_getInitStateName(PSInitState state)
 {
@@ -1760,6 +1814,22 @@ static void ocem_polling(void *arg) {
     {
         cycleCount++;
         
+        // INIT record: restart the init phase from the first supply that
+        // asked for it. Supplies already done are skipped by the init phase.
+        for (int i = 0; i < drv->nSlaves; i++) {
+            OCEM_Slave *s = &drv->slaves[drv->addrList[i]];
+            if (!s->reinitRequested) continue;
+            s->reinitRequested = 0;
+            ocem_resetInit(s);
+            if (drv->allSlavesInitialized) {
+                drv->allSlavesInitialized = 0;
+                drv->currentInitSlaveIdx = i;
+            } else if (i < drv->currentInitSlaveIdx) {
+                drv->currentInitSlaveIdx = i;
+            }
+            OCEM_INFO("[%s] === Re-initialization started ===\n", ocem_slaveTag(s->addr));
+        }
+        
         // ============================================
         // PHASE 1: Per-slave initialization
         // ============================================
@@ -1784,6 +1854,7 @@ static void ocem_polling(void *arg) {
                         epicsThreadSleep(0.05);
                         send_command(drv, addr, "TH I1 999999", response, responseSize);
                         OCEM_INFO("[%s] Draining FIFO before RMT...\n", ocem_slaveTag(addr));
+                        epicsTimeGetCurrent(&slave->initStartTime);
                         slave->initState = PS_INIT_DRAINING_FIFO;
                         break;
                     
@@ -1804,8 +1875,15 @@ static void ocem_polling(void *arg) {
                             slave->initState = PS_INIT_WAITING_DATA;
                             break;
                         }
-                        // ret < 0 means error - try again next cycle
+                        // ret < 0 means error - try again next cycle, up to the init timeout
                         epicsMutexUnlock(drv->ioLock);
+                        {
+                            epicsTimeStamp now;
+                            epicsTimeGetCurrent(&now);
+                            double elapsed = epicsTimeDiffInSeconds(&now, &slave->initStartTime);
+                            if (elapsed >= drv->initTimeoutS)
+                                ocem_initTimeout(drv, slave, elapsed, "FIFO drain");
+                        }
                         break;
                     }
                         
@@ -1857,25 +1935,7 @@ static void ocem_polling(void *arg) {
                             double elapsed = epicsTimeDiffInSeconds(&now, &slave->initStartTime);
                             
                             if (elapsed >= drv->initTimeoutS) {
-                                // Timeout - retry or fail
-                                slave->initRetryCount++;
-                                if (slave->initRetryCount < drv->initMaxRetries) {
-                                    OCEM_ERR("[%s] Init timeout (%.1fs) - retrying (%d/%d)\n", 
-                                             ocem_slaveTag(addr), elapsed, slave->initRetryCount, drv->initMaxRetries);
-                                    OCEM_INFO("[%s]   Missing: VER=%d PRG=%d STA=%d COR=%d TEN=%d\n",
-                                             ocem_slaveTag(addr), slave->hasVER, slave->hasPRG, slave->hasSTA, 
-                                             slave->hasCOR, slave->hasTEN);
-                                    slave->initState = PS_INIT_NOT_STARTED;  // Retry
-                                } else {
-                                    OCEM_ERR("[%s] === Initialization FAILED after %d retries ===\n", 
-                                             ocem_slaveTag(addr), drv->initMaxRetries);
-                                    slave->initState = PS_INIT_FAILED;
-                                    unimag_setConnectionFault(slave);
-                                    slave->unimag.state = UNIMAG_NOT_REACHED;
-                                    strcpy(slave->unimag.statusMsg, "Init failed");
-                                    scanIoRequest(slave->ioscanUnimag);
-                                    drv->currentInitSlaveIdx++;  // Move to next slave
-                                }
+                                ocem_initTimeout(drv, slave, elapsed, "waiting for data");
                             } else {
                                 OCEM_TRACE("[%s] Waiting for data... %.1fs/%.1fs (VER=%d PRG=%d STA=%d COR=%d TEN=%d)\n",
                                           ocem_slaveTag(addr), elapsed, drv->initTimeoutS,
