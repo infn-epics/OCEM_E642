@@ -350,16 +350,19 @@ record(stringin, "$(P):$(R):LAST_CMD") {
 # ------------------------------------
 # Current Setpoint (Amperes) - Main Interface
 # ------------------------------------
+# Settable range (DRVL..DRVH, also LOPR..HOPR): SP_MIN..SP_MAX, default
+# -IMAX..+IMAX. IMAX stays the full-scale rating; e.g. a unipolar negative
+# supply loads SP_MIN=-IMAX,SP_MAX=0. Out-of-range writes are clamped.
 record(ao, "$(P):$(R):CURRENT_SP") {
     field(DESC, "Current setpoint in Amperes")
     field(DTYP, "OCEME642")
     field(OUT,  "@$(ADDR) UNIMAG_CURRENT_SP")
     field(EGU,  "A")
     field(PREC, "4")
-    field(DRVH, "$(IMAX)")
-    field(DRVL, "-$(IMAX)")
-    field(HOPR, "$(IMAX)")
-    field(LOPR, "-$(IMAX)")
+    field(DRVH, "$(SP_MAX=$(IMAX))")
+    field(DRVL, "$(SP_MIN=-$(IMAX))")
+    field(HOPR, "$(SP_MAX=$(IMAX))")
+    field(LOPR, "$(SP_MIN=-$(IMAX))")
 }
 alias("$(P):$(R):CURRENT_SP", "$(P):$(R):SET_COMPLETE_CURRENT")
 

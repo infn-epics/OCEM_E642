@@ -131,6 +131,8 @@ dbLoadRecords("$(TOP)/db/OCEM_E642.db", "P=SYS:PS,R=PS01,ADDR=0,IMAX=100,VMAX=25
 | `R` | Record suffix | `"QUATB102"` |
 | `ADDR` | Slave address (0-31) | `0` |
 | `IMAX` | Maximum current rating (A) | `100` |
+| `SP_MIN` | Lowest settable `CURRENT_SP` (A), default `-IMAX`; `0` for a unipolar positive supply | `0` |
+| `SP_MAX` | Highest settable `CURRENT_SP` (A), default `IMAX`; `0` for a unipolar negative supply. Out-of-range writes are clamped | `0` |
 | `VMAX` | Maximum voltage rating (V) | `25` |
 
 #### UNIMAG Configuration
