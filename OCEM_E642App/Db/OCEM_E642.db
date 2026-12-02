@@ -574,6 +574,7 @@ record(longin, "$(P):$(R):RETRY_COUNT") {
 # Macro defaults:
 #   SET_TOLERANCE=1      - Allowed tolerance on CURRENT_RB when checking if requested current reached
 #   ZERO_TOLERANCE=1     - Allowed tolerance when checking that current is zero
+#   KICK_MARGIN=0.5      - Zero-band kick = ZERO_TOLERANCE + KICK_MARGIN; 0 disables the kick
 #   SET_TIMEOUT_S=10     - Timeout (seconds) to verify requested current reached
 #   INIT_TIMEOUT_S=60    - Timeout (seconds) before retrying PRG initialization
 #   RETRY=3              - Times a command not applied within SET_TIMEOUT_S is sent again
@@ -601,6 +602,23 @@ record(ao, "$(P):$(R):zero_tolerance") {
     field(EGU,  "A")
     field(PREC, "3")
     field(VAL,  "$(ZERO_TOLERANCE=1)")
+    field(DRVL, "0")
+    field(DRVH, "100")
+    field(HOPR, "100")
+    field(LOPR, "0")
+    field(PINI, "YES")
+}
+
+# Zero-band kick margin (Amperes): a non-zero setpoint inside zero_tolerance
+# requested from idle first ramps to zero_tolerance + kick_margin, then down
+# to the setpoint. 0 disables the kick (setpoint sent directly).
+record(ao, "$(P):$(R):kick_margin") {
+    field(DESC, "Zero-band kick margin, 0=off")
+    field(DTYP, "OCEME642")
+    field(OUT,  "@$(ADDR) KICK_MARGIN")
+    field(EGU,  "A")
+    field(PREC, "3")
+    field(VAL,  "$(KICK_MARGIN=0.5)")
     field(DRVL, "0")
     field(DRVH, "100")
     field(HOPR, "100")

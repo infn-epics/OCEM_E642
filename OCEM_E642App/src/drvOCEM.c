@@ -1156,11 +1156,17 @@ const char* unimag_getChannelStateName(ChannelState state)
 }
 
 // Initialize UNIMAG state machine for a slave
+// Default zero-band kick margin: kick = zero_tolerance + margin. KICK_MARGIN
+// macro / kick_margin PV per supply, 0 disables. BTF QUATM005/007 (idle
+// 1.3-1.5 A, zero_tolerance 1.8): 2.0 and 3.0 A work, 1.0 A is ignored.
+#define UNIMAG_KICK_MARGIN_A  0.5
+
 void unimag_init(OCEM_Slave *slave)
 {
     // Default configuration
     slave->unimagCfg.setTolerance = 1.0;    // 1A tolerance
     slave->unimagCfg.zeroTolerance = 1.0;   // 1A for zero
+    slave->unimagCfg.kickMargin = UNIMAG_KICK_MARGIN_A;
     slave->unimagCfg.setTimeoutS = 10.0;    // 10 second timeout
     slave->unimagCfg.initTimeoutS = 60.0;   // 60 second init timeout
     slave->unimagCfg.maxRetries = 3;        // 3 retries
@@ -1446,17 +1452,18 @@ static int unimag_sendSetpointCmd(OCEM_Slave *slave, double currentA)
 // reached when |readback| <= zero_tolerance: 0 means idle on these supplies.
 // ---------------------------------------------------------------------------
 #define UNIMAG_SETTLE_S       3.0   // readback in band this long = reached
-#define UNIMAG_KICK_MARGIN_A  0.5   // kick = zero_tolerance + margin (2.0 and 3.0 A tested OK, 1.0 A ignored)
 
 // Signed kick current for the pending setpoint, 0 if none is needed
 static double unimag_kickFor(const OCEM_Slave *slave)
 {
     double t = slave->unimag.targetCurrent;
     double zt = slave->unimagCfg.zeroTolerance;
+    double m = slave->unimagCfg.kickMargin;
+    if (m <= 0) return 0.0;                                       // kick disabled (kick_margin 0)
     if (fabs(t) < 0.001 || zt <= 0 || fabs(t) >= zt) return 0.0;  // zero or outside the band
     if (fabs(slave->currentRB) > zt) return 0.0;                  // regulating above it: a ramp down works
-    double k = zt + UNIMAG_KICK_MARGIN_A;
-    if (k > slave->IMAX) k = slave->IMAX;
+    double k = zt + m;
+    if (slave->IMAX > 0 && k > slave->IMAX) k = slave->IMAX;
     return (t > 0) ? k : -k;
 }
 

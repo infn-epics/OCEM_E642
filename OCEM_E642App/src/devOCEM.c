@@ -177,6 +177,10 @@ static long si_read(stringinRecord *prec) {
         sprintf(prec->val, "%.3f", slave->unimagCfg.zeroTolerance);
         prec->val[sizeof(prec->val)-1] = '\0';
     }
+    else if (strcasecmp(p->var, "KICK_MARGIN") == 0) {
+        sprintf(prec->val, "%.3f", slave->unimagCfg.kickMargin);
+        prec->val[sizeof(prec->val)-1] = '\0';
+    }
     else if (strcasecmp(p->var, "SET_TIMEOUT") == 0) {
         sprintf(prec->val, "%.1f", slave->unimagCfg.setTimeoutS);
         prec->val[sizeof(prec->val)-1] = '\0';
@@ -662,6 +666,10 @@ static long ao_write(aoRecord *prec)
     } else if (strcasecmp(p->var, "ZERO_TOL") == 0) {
         slave->unimagCfg.zeroTolerance = prec->val;
         errlogPrintf("UNIMAG[%d]: zero_tolerance = %.3f\n", p->addr, prec->val);
+    } else if (strcasecmp(p->var, "KICK_MARGIN") == 0) {
+        slave->unimagCfg.kickMargin = prec->val;
+        errlogPrintf("UNIMAG[%d]: kick_margin = %.3f%s\n", p->addr, prec->val,
+                     prec->val > 0 ? "" : " (zero-band kick disabled)");
     } else if (strcasecmp(p->var, "SET_TIMEOUT") == 0) {
         slave->unimagCfg.setTimeoutS = prec->val;
         errlogPrintf("UNIMAG[%d]: set_timeout = %.1f s\n", p->addr, prec->val);
@@ -1018,6 +1026,8 @@ static long ai_read(aiRecord *prec)
         prec->val = slave->unimagCfg.setTolerance;
     } else if (strcasecmp(p->var, "ZERO_TOL") == 0) {
         prec->val = slave->unimagCfg.zeroTolerance;
+    } else if (strcasecmp(p->var, "KICK_MARGIN") == 0) {
+        prec->val = slave->unimagCfg.kickMargin;
     } else if (strcasecmp(p->var, "SET_TIMEOUT") == 0) {
         prec->val = slave->unimagCfg.setTimeoutS;
     } else if (strcasecmp(p->var, "IMAX_RB") == 0) {

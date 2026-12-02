@@ -137,6 +137,7 @@ typedef enum {
 typedef struct {
     double setTolerance;        // Tolerance for current setpoint verification (A)
     double zeroTolerance;       // Tolerance for zero current check (A)
+    double kickMargin;          // Zero-band kick = zeroTolerance + kickMargin (A); <= 0 disables the kick
     double setTimeoutS;         // Timeout for reaching setpoint (seconds)
     double initTimeoutS;        // Timeout for initialization before retry (seconds)
     int maxRetries;             // Max retries before STATE_NOT_REACHED
