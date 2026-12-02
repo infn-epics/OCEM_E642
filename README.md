@@ -156,6 +156,9 @@ idle), while ramping down to it from a regulated current works:
   a *kick* current of `ZERO_TOLERANCE + KICK_MARGIN` (default 0.5 A, capped
   at IMAX) with the setpoint's sign
   (`STATE_SM` GOTOSET, log `kick to ... A first`), then down to the setpoint.
+  After a polarity change the supply is held at the kick 5 s longer
+  (8 s instead of 3 s) before the ramp down: right after a flip it may
+  ignore a ramp-down command sent as soon as it regulates at the kick.
   Not done when the supply already regulates above the band, nor with
   `KICK_MARGIN=0` (runtime PV `kick_margin`), for supplies whose zero is a
   real zero.
