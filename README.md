@@ -141,9 +141,30 @@ dbLoadRecords("$(TOP)/db/OCEM_E642.db", "P=SYS:PS,R=PS01,ADDR=0,IMAX=100,VMAX=25
 |-----------|-------------|---------|-------|
 | `SET_TOLERANCE` | Current setpoint tolerance | 1.0 | Amperes |
 | `ZERO_TOLERANCE` | Zero current tolerance | 0.5 | Amperes |
+| `KICK_MARGIN` | Zero-band kick = `ZERO_TOLERANCE` + this; `0` disables the kick | 0.5 | Amperes |
 | `SET_TIMEOUT_S` | Setpoint timeout (resets on progress) | 30 | Seconds |
 
 **Important**: The timeout timer resets whenever the power supply makes progress toward the target current.
+
+**Zero band** (`|I| <= ZERO_TOLERANCE`): SP 0, ON and a polarity change leave
+these supplies at an idle output of ~1.3-1.5 A, the "zero that is not zero".
+From idle a setpoint below that level is not applied (the readback stays at
+idle), while ramping down to it from a regulated current works:
+
+- SP 0 is reached when `|CURRENT_RB| <= ZERO_TOLERANCE`.
+- A non-zero setpoint inside the zero band requested from idle first ramps to
+  a *kick* current of `ZERO_TOLERANCE + KICK_MARGIN` (default 0.5 A, capped
+  at IMAX) with the setpoint's sign
+  (`STATE_SM` GOTOSET, log `kick to ... A first`), then down to the setpoint.
+  Not done when the supply already regulates above the band, nor with
+  `KICK_MARGIN=0` (runtime PV `kick_margin`), for supplies whose zero is a
+  real zero.
+- A setpoint counts as reached only when the readback stays in its band
+  (`SET_TOLERANCE`, or `ZERO_TOLERANCE` for SP 0) for 3 s, not when it crosses
+  the band while still ramping.
+
+Measured on BTF QUATM005/QUATM007 (E642, idle 1.5 / 1.3 A): from idle 0.3 A
+and 1.0 A are ignored; 2.0 A or 3.0 A first, then 0.3 A, reaches 0.29-0.30 A.
 
 #### Threshold Configuration
 
@@ -270,6 +291,7 @@ The UNIMAG interface provides a complete set of PVs for controlling and monitori
 |---------|------|-------------|---------|
 | `set_tolerance` | ao | Setpoint verification tolerance (A) | `$(SET_TOLERANCE)` |
 | `zero_tolerance` | ao | Zero current tolerance (A) | `$(ZERO_TOLERANCE)` |
+| `kick_margin` | ao | Zero-band kick margin (A), 0 = no kick | `$(KICK_MARGIN=0.5)` |
 | `set_timeout_s` | ao | Setpoint timeout in seconds | `$(SET_TIMEOUT_S)` |
 | `init_timeout_s` | ao | Init timeout before retry (s) | 60 |
 
