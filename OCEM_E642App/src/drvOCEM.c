@@ -1452,6 +1452,10 @@ static int unimag_sendSetpointCmd(OCEM_Slave *slave, double currentA)
 // reached when |readback| <= zero_tolerance: 0 means idle on these supplies.
 // ---------------------------------------------------------------------------
 #define UNIMAG_SETTLE_S       3.0   // readback in band this long = reached
+// After a polarity change the supply may drop the ramp-down command sent as
+// soon as it regulates at the kick (BTF QUATM007, -0.3 A: SP+STR ignored,
+// reached only on the retry 60 s later). Hold the kick longer in that case.
+#define UNIMAG_POL_PAUSE_S    5.0   // extra hold at the kick after a polarity change
 
 // Signed kick current for the pending setpoint, 0 if none is needed
 static double unimag_kickFor(const OCEM_Slave *slave)
@@ -1467,8 +1471,8 @@ static double unimag_kickFor(const OCEM_Slave *slave)
     return (t > 0) ? k : -k;
 }
 
-// 1 once inBand has held for UNIMAG_SETTLE_S
-static int unimag_settled(OCEM_Slave *slave, int inBand)
+// 1 once inBand has held for holdS seconds
+static int unimag_settledFor(OCEM_Slave *slave, int inBand, double holdS)
 {
     epicsTimeStamp now;
     epicsTimeGetCurrent(&now);
@@ -1480,17 +1484,25 @@ static int unimag_settled(OCEM_Slave *slave, int inBand)
         slave->unimag.inBand = 1;
         slave->unimag.inBandSince = now;
     }
-    return epicsTimeDiffInSeconds(&now, &slave->unimag.inBandSince) >= UNIMAG_SETTLE_S;
+    return epicsTimeDiffInSeconds(&now, &slave->unimag.inBandSince) >= holdS;
 }
 
-// Start ramping to the target, through the kick current when needed
-static void unimag_rampToTarget(OCEM_Slave *slave)
+// 1 once inBand has held for UNIMAG_SETTLE_S
+static int unimag_settled(OCEM_Slave *slave, int inBand)
+{
+    return unimag_settledFor(slave, inBand, UNIMAG_SETTLE_S);
+}
+
+// Start ramping to the target, through the kick current when needed.
+// afterPolarity: called right after a polarity change (longer hold at the kick)
+static void unimag_rampToTarget(OCEM_Slave *slave, int afterPolarity)
 {
     double k = unimag_kickFor(slave);
     slave->unimag.inBand = 0;
     if (k != 0.0) {
         char msg[80];
         slave->unimag.kickCurrent = k;
+        slave->unimag.kickHoldS = UNIMAG_SETTLE_S + (afterPolarity ? UNIMAG_POL_PAUSE_S : 0.0);
         snprintf(msg, sizeof(msg), "Small setpoint from idle: kick to %.2f A first", k);
         unimag_setState(slave, UNIMAG_KICK, msg);
         unimag_sendSetpointCmd(slave, k);
@@ -1537,7 +1549,7 @@ void unimag_setCurrentSP(OCEM_Slave *slave, double currentA)
         unimag_sendSetpointCmd(slave, 0.0);
     } else {
         // Same polarity or zero - go to the setpoint (via the kick if needed)
-        unimag_rampToTarget(slave);
+        unimag_rampToTarget(slave, 0);
     }
     
     scanIoRequest(slave->ioscanUnimag);
@@ -1697,7 +1709,7 @@ void unimag_process(OCEM_Driver *drv, OCEM_Slave *slave)
                 } else {
                     // Go to setpoint - send SP and STR commands
                     unimag_nextStep(slave);
-                    unimag_rampToTarget(slave);
+                    unimag_rampToTarget(slave, 0);
                 }
             } else if (unimag_isTimeout(slave)) {
                 if (unimag_retry(slave, "Zero not reached")) {
@@ -1732,7 +1744,7 @@ void unimag_process(OCEM_Driver *drv, OCEM_Slave *slave)
                 // Polarity changed successfully - now go ON and ramp to setpoint
                 unimag_nextStep(slave);
                 send_command(drv, slave->addr, "ON", response, responseSize);
-                unimag_rampToTarget(slave);
+                unimag_rampToTarget(slave, 1);
             } else if (unimag_isTimeout(slave)) {
                 if (unimag_retry(slave, "Polarity not changed")) {
                     send_command(drv, slave->addr, (char*)unimag_polarityCmd(slave), response, responseSize);
@@ -1748,7 +1760,8 @@ void unimag_process(OCEM_Driver *drv, OCEM_Slave *slave)
             {
                 double absKick = fabs(slave->unimag.kickCurrent);
                 double band = 0.05 * absKick + 0.05;
-                if (unimag_settled(slave, fabs(absCurrentRB - absKick) <= band)) {
+                if (unimag_settledFor(slave, fabs(absCurrentRB - absKick) <= band,
+                                      slave->unimag.kickHoldS)) {
                     // Same step as the setpoint: keep its retry count, so a
                     // setpoint that keeps failing still ends after max retries
                     unimag_startTimer(slave);
@@ -1792,7 +1805,7 @@ void unimag_process(OCEM_Driver *drv, OCEM_Slave *slave)
                     // setpoint goes through the kick again.
                     if (slave->channelState == CH_ON && unimag_retry(slave, "Setpoint not reached")) {
                         int r = slave->unimag.retryCount;
-                        unimag_rampToTarget(slave);
+                        unimag_rampToTarget(slave, 0);
                         slave->unimag.retryCount = r;
                     } else {
                         char msg[80];

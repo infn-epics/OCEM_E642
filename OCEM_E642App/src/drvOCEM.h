@@ -158,6 +158,7 @@ typedef struct {
     epicsTimeStamp lastProgressTime; // Last time current was moving toward target
     double lastCurrentRB;           // Last current readback for progress check
     double kickCurrent;             // UNIMAG_KICK: intermediate setpoint (signed, A)
+    double kickHoldS;               // UNIMAG_KICK: time at the kick before ramping down (s)
     int inBand;                     // Readback currently inside the acceptance band
     epicsTimeStamp inBandSince;     // Since when it is inside the band (settle check)
     int prgInitialized;         // 1 = PRG data received, 0 = waiting
