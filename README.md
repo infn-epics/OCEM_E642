@@ -233,6 +233,7 @@ The UNIMAG interface provides a complete set of PVs for controlling and monitori
 | `SetSTANDBY` | stringout | Direct STANDBY command (low-level) |
 | `SetPolarity` | stringout | Direct polarity command: "POS", "NEG", "OPN" (low-level) |
 | `RESET_ALARMS` | stringout | Clear alarms command |
+| `INIT` | ao | **Re-run the initialization** of this supply, as at IOC start (write any value): thresholds to max, FIFO drain, `RMT`, wait for VER/PRG/STA/COR/TEN, IMAX/VMAX, thresholds. Recovers a supply whose init failed at boot. Rejected while a sequence runs; `STATE_SM` shows GOTOSTATE until done. While it runs the other supplies on the same line are not polled |
 
 ### Main Status PVs (Readbacks)
 

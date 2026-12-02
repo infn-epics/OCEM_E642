@@ -215,6 +215,7 @@ typedef struct {
     // Per-slave initialization state machine
     PSInitState initState;          // Current initialization state
     int initRetryCount;             // Number of RMT retries
+    volatile int reinitRequested;   // INIT record: re-run initialization (picked up by the poll thread)
     epicsTimeStamp initStartTime;   // When init started for this PS
     int hasVER;                     // 1 = VER received
     int hasPRG;                     // 1 = PRG data received (currentPrgH > 0)
@@ -308,6 +309,7 @@ void unimag_process(OCEM_Driver *drv, OCEM_Slave *slave);
 void unimag_setConnectionFault(OCEM_Slave *slave);
 StateSM unimag_getStateSM(const OCEM_Slave *slave);
 int unimag_isBusy(const OCEM_Slave *slave);
+void ocem_requestReinit(OCEM_Slave *slave);
 const char* unimag_getStateName(UnimagState state);
 const char* unimag_getChannelStateName(ChannelState state);
 int ocem_sendThreshold(OCEM_Slave *slave, int channel, double valueA);

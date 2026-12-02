@@ -289,6 +289,16 @@ record(stringout, "$(P):$(R):setRMT") {
     field(OUT,  "@$(ADDR) RMT")    # indirizzo + eventuale parametro
     field(VAL,  "RMT")        # valore di default
 }
+
+# Run the initialization of this supply again, as at IOC start (write any
+# value): thresholds to max, FIFO drain, RMT, wait for VER/PRG/STA/COR/TEN,
+# IMAX/VMAX, thresholds. Also recovers a supply whose init FAILED at boot.
+# Rejected while a setpoint / state sequence runs. No PINI: never at boot.
+record(ao, "$(P):$(R):INIT") {
+    field(DESC, "Re-run PS initialization")
+    field(DTYP, "OCEME642")
+    field(OUT,  "@$(ADDR) REINIT")
+}
 # ============================================
 # Command State Machine Records
 # ============================================
