@@ -117,7 +117,8 @@ typedef enum {
     UNIMAG_CHANGE_POL = 4,      // Waiting for STANDBY before polarity change
     UNIMAG_WAIT_POL = 5,        // Waiting for polarity change to complete
     UNIMAG_GOING_TO_SET = 6,    // Ramping toward requested setpoint
-    UNIMAG_GOING_TO_STATE = 7   // Waiting for the commanded ON/STANDBY state
+    UNIMAG_GOING_TO_STATE = 7,  // Waiting for the commanded ON/STANDBY state
+    UNIMAG_KICK = 8             // Small setpoint from idle: ramping above the zero band first
 } UnimagState;
 
 // Unified UNIMAG state machine value published in STATE_SM
@@ -155,6 +156,9 @@ typedef struct {
     epicsTimeStamp initStartTime;   // Timestamp when initialization started
     epicsTimeStamp lastProgressTime; // Last time current was moving toward target
     double lastCurrentRB;           // Last current readback for progress check
+    double kickCurrent;             // UNIMAG_KICK: intermediate setpoint (signed, A)
+    int inBand;                     // Readback currently inside the acceptance band
+    epicsTimeStamp inBandSince;     // Since when it is inside the band (settle check)
     int prgInitialized;         // 1 = PRG data received, 0 = waiting
     char statusMsg[80];         // Human-readable status message
 } UnimagContext;

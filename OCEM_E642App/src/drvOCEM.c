@@ -1047,6 +1047,7 @@ static double getPollRatio(OCEM_Slave *slave)
 {
     switch (slave->unimag.state) {
         case UNIMAG_GOING_TO_SET:
+        case UNIMAG_KICK:
             return slave->pollRatioSet;         // High analog ratio when ramping
         case UNIMAG_CHANGE_POL:
         case UNIMAG_WAIT_POL:
@@ -1137,6 +1138,7 @@ const char* unimag_getStateName(UnimagState state)
         case UNIMAG_WAIT_POL:    return "WAIT_POL";
         case UNIMAG_GOING_TO_SET: return "GOING_TO_SET";
         case UNIMAG_GOING_TO_STATE: return "GOING_TO_STATE";
+        case UNIMAG_KICK:        return "KICK";
         default:                 return "UNKNOWN";
     }
 }
@@ -1278,6 +1280,7 @@ StateSM unimag_getStateSM(const OCEM_Slave *slave)
         case UNIMAG_NOT_REACHED:
             return slave->unimag.setpointFailed ? SM_SPNOTSET : SM_STATENOTSET;
         case UNIMAG_GOING_TO_SET:
+        case UNIMAG_KICK:
             return SM_GOTOSET;
         case UNIMAG_GOING_TO_STATE:
             return SM_GOTOSTATE;
@@ -1428,6 +1431,68 @@ static int unimag_sendSetpointCmd(OCEM_Slave *slave, double currentA)
     return 0;
 }
 
+// ---------------------------------------------------------------------------
+// Zero band (|I| <= zero_tolerance)
+//
+// SP 0, ON, and a polarity change leave these supplies at an idle output of
+// ~1.3-1.5 A, the "zero that is not zero" zero_tolerance covers. From idle a
+// setpoint inside the zero band is not applied (the readback stays at the
+// idle level), while ramping down to it from a regulated current works. So a
+// small setpoint requested from idle first ramps to a kick current just above
+// the zero band, with the setpoint's sign, then down to the setpoint.
+//
+// A setpoint counts as reached only when the readback stays in the band for
+// UNIMAG_SETTLE_S, not when it crosses the band while still ramping. SP 0 is
+// reached when |readback| <= zero_tolerance: 0 means idle on these supplies.
+// ---------------------------------------------------------------------------
+#define UNIMAG_SETTLE_S       3.0   // readback in band this long = reached
+#define UNIMAG_KICK_MARGIN_A  0.5   // kick = zero_tolerance + margin (2.0 and 3.0 A tested OK, 1.0 A ignored)
+
+// Signed kick current for the pending setpoint, 0 if none is needed
+static double unimag_kickFor(const OCEM_Slave *slave)
+{
+    double t = slave->unimag.targetCurrent;
+    double zt = slave->unimagCfg.zeroTolerance;
+    if (fabs(t) < 0.001 || zt <= 0 || fabs(t) >= zt) return 0.0;  // zero or outside the band
+    if (fabs(slave->currentRB) > zt) return 0.0;                  // regulating above it: a ramp down works
+    double k = zt + UNIMAG_KICK_MARGIN_A;
+    if (k > slave->IMAX) k = slave->IMAX;
+    return (t > 0) ? k : -k;
+}
+
+// 1 once inBand has held for UNIMAG_SETTLE_S
+static int unimag_settled(OCEM_Slave *slave, int inBand)
+{
+    epicsTimeStamp now;
+    epicsTimeGetCurrent(&now);
+    if (!inBand) {
+        slave->unimag.inBand = 0;
+        return 0;
+    }
+    if (!slave->unimag.inBand) {
+        slave->unimag.inBand = 1;
+        slave->unimag.inBandSince = now;
+    }
+    return epicsTimeDiffInSeconds(&now, &slave->unimag.inBandSince) >= UNIMAG_SETTLE_S;
+}
+
+// Start ramping to the target, through the kick current when needed
+static void unimag_rampToTarget(OCEM_Slave *slave)
+{
+    double k = unimag_kickFor(slave);
+    slave->unimag.inBand = 0;
+    if (k != 0.0) {
+        char msg[80];
+        slave->unimag.kickCurrent = k;
+        snprintf(msg, sizeof(msg), "Small setpoint from idle: kick to %.2f A first", k);
+        unimag_setState(slave, UNIMAG_KICK, msg);
+        unimag_sendSetpointCmd(slave, k);
+    } else {
+        unimag_setState(slave, UNIMAG_GOING_TO_SET, "Ramping to setpoint");
+        unimag_sendSetpointCmd(slave, slave->unimag.targetCurrent);
+    }
+}
+
 // Set current setpoint and start state machine
 void unimag_setCurrentSP(OCEM_Slave *slave, double currentA)
 {
@@ -1464,10 +1529,8 @@ void unimag_setCurrentSP(OCEM_Slave *slave, double currentA)
         // Send SP 0 and STR to start ramping to zero
         unimag_sendSetpointCmd(slave, 0.0);
     } else {
-        // Same polarity or zero - go directly to setpoint
-        unimag_setState(slave, UNIMAG_GOING_TO_SET, "Ramping to setpoint");
-        // Send SP and STR to start ramping
-        unimag_sendSetpointCmd(slave, currentA);
+        // Same polarity or zero - go to the setpoint (via the kick if needed)
+        unimag_rampToTarget(slave);
     }
     
     scanIoRequest(slave->ioscanUnimag);
@@ -1627,8 +1690,7 @@ void unimag_process(OCEM_Driver *drv, OCEM_Slave *slave)
                 } else {
                     // Go to setpoint - send SP and STR commands
                     unimag_nextStep(slave);
-                    unimag_setState(slave, UNIMAG_GOING_TO_SET, "Ramping to setpoint");
-                    unimag_sendSetpointCmd(slave, slave->unimag.targetCurrent);
+                    unimag_rampToTarget(slave);
                 }
             } else if (unimag_isTimeout(slave)) {
                 if (unimag_retry(slave, "Zero not reached")) {
@@ -1663,8 +1725,7 @@ void unimag_process(OCEM_Driver *drv, OCEM_Slave *slave)
                 // Polarity changed successfully - now go ON and ramp to setpoint
                 unimag_nextStep(slave);
                 send_command(drv, slave->addr, "ON", response, responseSize);
-                unimag_setState(slave, UNIMAG_GOING_TO_SET, "Ramping to setpoint");
-                unimag_sendSetpointCmd(slave, slave->unimag.targetCurrent);
+                unimag_rampToTarget(slave);
             } else if (unimag_isTimeout(slave)) {
                 if (unimag_retry(slave, "Polarity not changed")) {
                     send_command(drv, slave->addr, (char*)unimag_polarityCmd(slave), response, responseSize);
@@ -1674,24 +1735,58 @@ void unimag_process(OCEM_Driver *drv, OCEM_Slave *slave)
             }
             break;
             
+        case UNIMAG_KICK:
+            // Small setpoint from idle: wait until the supply regulates at the
+            // kick current, then ramp down to the setpoint
+            {
+                double absKick = fabs(slave->unimag.kickCurrent);
+                double band = 0.05 * absKick + 0.05;
+                if (unimag_settled(slave, fabs(absCurrentRB - absKick) <= band)) {
+                    // Same step as the setpoint: keep its retry count, so a
+                    // setpoint that keeps failing still ends after max retries
+                    unimag_startTimer(slave);
+                    slave->unimag.inBand = 0;
+                    unimag_setState(slave, UNIMAG_GOING_TO_SET, "Kick reached, ramping down to setpoint");
+                    unimag_sendSetpointCmd(slave, slave->unimag.targetCurrent);
+                } else if (unimag_isTimeout(slave)) {
+                    if (slave->channelState == CH_ON && unimag_retry(slave, "Kick current not reached")) {
+                        unimag_sendSetpointCmd(slave, slave->unimag.kickCurrent);
+                    } else {
+                        char msg[80];
+                        snprintf(msg, sizeof(msg), "Failed: kick %.2fA not reached (current=%.2fA)",
+                                 slave->unimag.kickCurrent, slave->currentRB);
+                        unimag_fail(slave, 1, msg);
+                    }
+                }
+            }
+            break;
+
         case UNIMAG_GOING_TO_SET:
             // Ramping to setpoint
             {
                 double error = fabs(absCurrentRB - absTargetCurrent);
+                // SP 0 means idle: anything inside the zero band is reached.
+                // Any other setpoint must be within set_tolerance.
+                int inBand = (absTargetCurrent < 0.001)
+                    ? (absCurrentRB <= slave->unimagCfg.zeroTolerance)
+                    : (error <= slave->unimagCfg.setTolerance);
                 
                 // If tolerance is 0, skip verification
                 if (slave->unimagCfg.setTolerance == 0) {
                     unimag_setState(slave, UNIMAG_OK, "Setpoint sent (no verify)");
                     slave->unimag.busy = 0;
-                } else if (error <= slave->unimagCfg.setTolerance) {
-                    // Setpoint reached
+                } else if (unimag_settled(slave, inBand)) {
+                    // Setpoint reached and stable (not just crossed while ramping)
                     unimag_setState(slave, UNIMAG_OK, "Setpoint reached");
                     slave->unimag.busy = 0;
                 } else if (unimag_isTimeout(slave)) {
                     // Only a supply still ON gets the setpoint again: it may
-                    // have been put in STANDBY while ramping
+                    // have been put in STANDBY while ramping. From idle a small
+                    // setpoint goes through the kick again.
                     if (slave->channelState == CH_ON && unimag_retry(slave, "Setpoint not reached")) {
-                        unimag_sendSetpointCmd(slave, slave->unimag.targetCurrent);
+                        int r = slave->unimag.retryCount;
+                        unimag_rampToTarget(slave);
+                        slave->unimag.retryCount = r;
                     } else {
                         char msg[80];
                         snprintf(msg, sizeof(msg), "Failed: Setpoint not reached (err=%.2fA)", error);
